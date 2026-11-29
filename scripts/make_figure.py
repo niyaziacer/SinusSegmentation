@@ -4,7 +4,7 @@ import os, sys
 import numpy as np, nibabel as nib, nrrd, matplotlib
 matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SinusSegmentation"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
 from sinus_core import auto_segment, SINUS_CLASSES  # noqa: E402
 
 ct, segf, out = sys.argv[1:4]; title = sys.argv[4] if len(sys.argv) > 4 else ""

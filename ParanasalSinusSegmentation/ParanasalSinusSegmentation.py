@@ -38,10 +38,10 @@ CLASS_CHOICES = [(c.id, c.name_tr) for c in SINUS_CLASSES] + [(OTHER_CLASS_ID, O
 # Module
 #
 
-class SinusSegmentation(ScriptedLoadableModule):
+class ParanasalSinusSegmentation(ScriptedLoadableModule):
     def __init__(self, parent):
         ScriptedLoadableModule.__init__(self, parent)
-        self.parent.title = "Sinus Segmentation"
+        self.parent.title = "Paranasal Sinus Segmentation"
         self.parent.categories = ["Segmentation"]
         self.parent.dependencies = ["SegmentStatistics"]
         self.parent.contributors = ["Niyazi Acer (github.com/niyaziacer)"]
@@ -50,7 +50,7 @@ class SinusSegmentation(ScriptedLoadableModule):
             "olmadan segmente eder: katı eşikte kapalı hava adacıkları işaretleyici olur, havza "
             "(watershed) büyütmesi bunları yarı-maksimum sınırına kadar ostiumlardan sızmadan büyütür, "
             "ardından maksiller çifte göre anatomik konumla adlandırılır. Hacim (cm³) ve yüzey alanı "
-            "(mm²) raporlanır. https://github.com/niyaziacer/SinusSegmentation"
+            "(mm²) raporlanır. https://github.com/niyaziacer/SlicerParanasalSinusSegmentation"
         )
         self.parent.acknowledgementText = "3D Slicer, SimpleITK ve SegmentStatistics altyapısıyla geliştirilmiştir."
 
@@ -59,7 +59,7 @@ class SinusSegmentation(ScriptedLoadableModule):
 # Widget
 #
 
-class SinusSegmentationWidget(ScriptedLoadableModuleWidget):
+class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
     def __init__(self, parent=None):
         ScriptedLoadableModuleWidget.__init__(self, parent)
         self.logic = None
@@ -71,7 +71,7 @@ class SinusSegmentationWidget(ScriptedLoadableModuleWidget):
 
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
-        self.logic = SinusSegmentationLogic()
+        self.logic = ParanasalSinusSegmentationLogic()
 
         # ---- input / output
         io = ctk.ctkCollapsibleButton()
@@ -304,7 +304,7 @@ class SinusSegmentationWidget(ScriptedLoadableModuleWidget):
 # Logic
 #
 
-class SinusSegmentationLogic(ScriptedLoadableModuleLogic):
+class ParanasalSinusSegmentationLogic(ScriptedLoadableModuleLogic):
 
     SEGMENT_ID_PREFIX = "sinus_"
 
@@ -374,7 +374,7 @@ def vtk_matrix_to_numpy(volumeNode):
 # Test
 #
 
-class SinusSegmentationTest(ScriptedLoadableModuleTest):
+class ParanasalSinusSegmentationTest(ScriptedLoadableModuleTest):
     """Synthetic head phantom: a water-filled box with air outside, a nasal airway
     open to the outside, and paired 'sinuses' connected to the airway by thin
     ostia. Checks that every sinus is found, separated from the airway and named."""
@@ -392,7 +392,7 @@ class SinusSegmentationTest(ScriptedLoadableModuleTest):
         node = slicer.util.addVolumeFromArray(vol, ijkToRAS=np.diag([-1.0, -1.0, 1.0, 1.0]), name="phantom")
         # addVolumeFromArray takes an IJK->RAS; with spacing 1 mm the diag above is an LPS-oriented grid
         seg = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
-        result = SinusSegmentationLogic().run(node, seg)
+        result = ParanasalSinusSegmentationLogic().run(node, seg)
         found = {c.class_id for c in result.components}
         for cid in (1, 2, 3, 4, 5, 6):
             self.assertIn(cid, found, f"class {cid} not found")

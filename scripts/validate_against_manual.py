@@ -11,7 +11,7 @@ import numpy as np
 import nibabel as nib
 import nrrd
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SinusSegmentation"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
 from sinus_core import AutoParams, auto_segment, class_name_tr, SINUS_CLASSES  # noqa: E402
 
 KEYS = [("max", (1, 2)), ("front", (3, 4)), ("sph", (5, 6)), ("eth", (7, 8)), ("etm", (7, 8))]

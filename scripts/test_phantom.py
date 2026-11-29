@@ -1,7 +1,7 @@
 """Algorithm self-test without Slicer:  python scripts/test_phantom.py  (needs numpy, SimpleITK)."""
 import os, sys
 import numpy as np
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SinusSegmentation"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
 from sinus_core import auto_segment, class_name_tr  # noqa: E402
 from sinus_core.phantom import make_phantom  # noqa: E402
 

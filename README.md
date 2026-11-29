@@ -1,8 +1,18 @@
-# SinusSegmentation
+# ParanasalSinusSegmentation
 
-A [3D Slicer](https://www.slicer.org/) extension that segments the paranasal
-sinuses — maxillary, frontal, sphenoid and ethmoid, right and left — on head CT
-**without seed points**, and reports per-sinus volume (cm³) and surface area (mm²).
+A [3D Slicer](https://www.slicer.org/) extension that automatically segments the
+paranasal sinuses — maxillary, frontal, sphenoid and ethmoid, right and left —
+on head CT, **without seed points**, and reports the volume (cm³) and surface
+area (mm²) of each sinus.
+
+![Paranasal Sinus Segmentation module in 3D Slicer](docs/slicer_screenshot.png)
+
+## Module
+
+**Paranasal Sinus Segmentation** (category *Segmentation*): select a CT volume
+and click *Run*. The module creates one segment per sinus, lists every air
+component so misnamed ones can be reassigned in one click, and exports volumes
+and surface areas to CSV.
 
 ![Automatic result (colour) vs manual segmentation (white)](docs/case_A.png)
 
@@ -45,7 +55,7 @@ Both thresholds are estimated from each image (air and soft-tissue medians), so
 they follow the scanner calibration and the reconstruction kernel. You can also
 set them by hand.
 
-The algorithm (`SinusSegmentation/sinus_core/`) depends only on numpy and
+The algorithm (`ParanasalSinusSegmentation/sinus_core/`) depends only on numpy and
 SimpleITK, which both ship with Slicer, so it also runs and is tested outside Slicer.
 
 ## Validation (2 scans, manual segmentation by the author)
@@ -114,14 +124,18 @@ python scripts/run_on_image.py any_CT.nrrd out.png          # no manual referenc
 
 ## Installation
 
-Until the extension is in the Extensions Manager: in Slicer, go to **Edit →
-Application Settings → Modules → Additional module paths**, add the inner
-`SinusSegmentation` folder (the one that contains `SinusSegmentation.py`), and
-restart Slicer. The module appears under **Segmentation → Sinus Segmentation**.
+Install **ParanasalSinusSegmentation** from the Extensions Manager (once it is
+listed), or for development: in Slicer, go to **Edit → Application Settings →
+Modules → Additional module paths**, add the inner `ParanasalSinusSegmentation`
+folder (the one that contains `ParanasalSinusSegmentation.py`), and restart
+Slicer. The module appears under **Segmentation → Paranasal Sinus Segmentation**.
+
+No extra Python packages are needed: the module uses only numpy and SimpleITK,
+which ship with Slicer. Nothing is downloaded and no data leaves the computer.
 
 ## Usage
 
-1. Load the CT and open **Sinus Segmentation**.
+1. Load the CT and open **Paranasal Sinus Segmentation**.
 2. Choose the CT and, optionally, an existing segmentation. Leave it empty to
    create a new one. Only this module's own segments are replaced on re-runs.
 3. Click **Segmentasyonu Çalıştır**. It takes about 10 s on a 512×512×200 scan.
@@ -161,4 +175,4 @@ the walls look eroded, raise the inclusive threshold.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).

@@ -4,7 +4,7 @@ import os, sys
 import numpy as np, SimpleITK as sitk, matplotlib
 matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SinusSegmentation"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
 from sinus_core import auto_segment, SINUS_CLASSES, class_name_tr  # noqa: E402
 
 

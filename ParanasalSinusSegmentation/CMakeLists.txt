@@ -1,4 +1,4 @@
-set(MODULE_NAME SinusSegmentation)
+set(MODULE_NAME ParanasalSinusSegmentation)
 
 set(MODULE_PYTHON_SCRIPTS
   ${MODULE_NAME}.py

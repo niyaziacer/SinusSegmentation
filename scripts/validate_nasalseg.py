@@ -11,7 +11,7 @@ import argparse, csv, glob, hashlib, os, sys
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, SimpleITK as sitk
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SinusSegmentation"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
 from sinus_core import auto_segment, AutoParams  # noqa: E402
 
 
