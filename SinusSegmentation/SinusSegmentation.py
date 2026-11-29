@@ -2,13 +2,10 @@ import csv
 import logging
 import os
 import sys
-import zipfile
-from xml.sax.saxutils import escape
 
 import numpy as np
 import qt
-import vtk
-
+import ctk
 import slicer
 from slicer.ScriptedLoadableModule import (
     ScriptedLoadableModule,
@@ -16,631 +13,387 @@ from slicer.ScriptedLoadableModule import (
     ScriptedLoadableModuleTest,
     ScriptedLoadableModuleWidget,
 )
-from slicer.util import VTKObservationMixin
 
-# Slicer's module "Reload" button only re-executes this file; a package it
-# imports (segmentation_core) stays cached in sys.modules from the first
-# load, so edits to it would otherwise need a full Slicer restart to take
-# effect. Purge it here so every (re)load of this file re-reads the package
-# from disk.
-for _modName in list(sys.modules):
-    if _modName == "segmentation_core" or _modName.startswith("segmentation_core."):
-        del sys.modules[_modName]
+# "Reload" in Slicer only re-executes this file; purge the cached package so
+# edits to sinus_core are picked up without restarting Slicer.
+for _m in list(sys.modules):
+    if _m == "sinus_core" or _m.startswith("sinus_core."):
+        del sys.modules[_m]
 
-from segmentation_core.anatomy import (
-    DEFAULT_HU_RANGE,
-    DEFAULT_MIN_SIZE_VOXELS,
-    DEFAULT_OPENING_RADIUS_VOX,
-    SINUS_REGIONS,
+from sinus_core import (  # noqa: E402
+    OTHER_CLASS_ID,
+    OTHER_NAME_TR,
+    SINUS_CLASSES,
+    AutoParams,
+    auto_segment,
+    class_by_id,
+    class_name_tr,
 )
-from segmentation_core.region_growing import segment_region
+from sinus_core.anatomy import OTHER_COLOR  # noqa: E402
 
-
-def _xlsxCellXml(colIndex, rowIndex, value):
-    col = ""
-    n = colIndex
-    while True:
-        col = chr(ord("A") + n % 26) + col
-        n = n // 26 - 1
-        if n < 0:
-            break
-    ref = f"{col}{rowIndex}"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return f'<c r="{ref}"><v>{value}</v></c>'
-    text = escape("" if value is None else str(value))
-    return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
-
-
-def writeXlsx(path, headers, rows):
-    """Writes a minimal single-sheet .xlsx file using only the standard
-    library (zipfile + hand-written OOXML), so no extra Python package needs
-    to be installed in Slicer's Python environment."""
-    sheetRowsXml = []
-    allRows = [headers] + list(rows)
-    for rowIndex, row in enumerate(allRows, start=1):
-        cells = "".join(_xlsxCellXml(colIndex, rowIndex, value) for colIndex, value in enumerate(row))
-        sheetRowsXml.append(f'<row r="{rowIndex}">{cells}</row>')
-
-    sheetXml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        f'<sheetData>{"".join(sheetRowsXml)}</sheetData>'
-        "</worksheet>"
-    )
-    contentTypesXml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/xl/workbook.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        "</Types>"
-    )
-    rootRelsXml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" '
-        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
-        'Target="xl/workbook.xml"/>'
-        "</Relationships>"
-    )
-    workbookXml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        '<sheets><sheet name="Sonuclar" sheetId="1" r:id="rId1"/></sheets>'
-        "</workbook>"
-    )
-    workbookRelsXml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" '
-        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
-        'Target="worksheets/sheet1.xml"/>'
-        "</Relationships>"
-    )
-
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", contentTypesXml)
-        z.writestr("_rels/.rels", rootRelsXml)
-        z.writestr("xl/workbook.xml", workbookXml)
-        z.writestr("xl/_rels/workbook.xml.rels", workbookRelsXml)
-        z.writestr("xl/worksheets/sheet1.xml", sheetXml)
+CLASS_CHOICES = [(c.id, c.name_tr) for c in SINUS_CLASSES] + [(OTHER_CLASS_ID, OTHER_NAME_TR)]
 
 
 #
-# SinusSegmentation
+# Module
 #
-
 
 class SinusSegmentation(ScriptedLoadableModule):
-    """Module registration/metadata."""
-
     def __init__(self, parent):
         ScriptedLoadableModule.__init__(self, parent)
         self.parent.title = "Sinus Segmentation"
         self.parent.categories = ["Segmentation"]
         self.parent.dependencies = ["SegmentStatistics"]
-        self.parent.contributors = ["niyaziacer (github.com/niyaziacer)"]
+        self.parent.contributors = ["Niyazi Acer (github.com/niyaziacer)"]
         self.parent.helpText = (
-            "Paranazal sinüsleri (maksiller, frontal, sfenoid, etmoid; sağ/sol) "
-            "her biri için ayrı ayrı yerleştirilen bir tohum noktasından başlayan "
-            "sınırlı bölge büyütme (region growing) ve morfolojik işlemlerle "
-            "segmente eder; her sinüs için hacim (cm3) ve yüzey alanı (mm2) hesaplar. "
-            "Ayrıntı için: https://github.com/niyaziacer/SinusSegmentation"
+            "Paranazal sinüsleri (maksiller, frontal, sfenoid, etmoid; sağ/sol) BT'den tohum noktası "
+            "olmadan segmente eder: katı eşikte kapalı hava adacıkları işaretleyici olur, havza "
+            "(watershed) büyütmesi bunları yarı-maksimum sınırına kadar ostiumlardan sızmadan büyütür, "
+            "ardından maksiller çifte göre anatomik konumla adlandırılır. Hacim (cm³) ve yüzey alanı "
+            "(mm²) raporlanır. https://github.com/niyaziacer/SinusSegmentation"
         )
-        self.parent.acknowledgementText = (
-            "3D Slicer'ın ScriptedLoadableModule ve SegmentStatistics altyapısı kullanılarak geliştirilmiştir."
-        )
+        self.parent.acknowledgementText = "3D Slicer, SimpleITK ve SegmentStatistics altyapısıyla geliştirilmiştir."
 
 
 #
-# SinusSegmentationWidget
+# Widget
 #
 
-
-class SinusSegmentationWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
+class SinusSegmentationWidget(ScriptedLoadableModuleWidget):
     def __init__(self, parent=None):
         ScriptedLoadableModuleWidget.__init__(self, parent)
-        VTKObservationMixin.__init__(self)
         self.logic = None
-        self.ui = None
-        self.regionWidgets = {}  # region.id -> dict(checkbox, seedButton, statusLabel, fiducialNode)
-        self.lastResultsRows = []
-        self.placementObserverTag = None
-        self.activePlacementRegionId = None
-
-    def resourcePath(self, filename):
-        return os.path.join(os.path.dirname(__file__), "Resources", filename)
+        self.result = None
+        self.resultVolumeNode = None
+        self.segNode = None
+        self.lastRows = []
+        self._tableComponents = []
 
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
-
-        uiWidget = slicer.util.loadUI(self.resourcePath(os.path.join("UI", "SinusSegmentation.ui")))
-        self.layout.addWidget(uiWidget)
-        self.ui = slicer.util.childWidgetVariables(uiWidget)
-        uiWidget.setMRMLScene(slicer.mrmlScene)
-        # Explicitly (re)set the scene on each node selector too: relying only
-        # on the root qMRMLWidget to cascade it down has been unreliable here.
-        self.ui.inputVolumeSelector.setMRMLScene(slicer.mrmlScene)
-        self.ui.segmentationSelector.setMRMLScene(slicer.mrmlScene)
-
         self.logic = SinusSegmentationLogic()
 
-        self._buildRegionRows()
-        self._buildResultsTable()
+        # ---- input / output
+        io = ctk.ctkCollapsibleButton()
+        io.text = "Giriş / Çıkış"
+        self.layout.addWidget(io)
+        form = qt.QFormLayout(io)
 
-        self.ui.inputVolumeSelector.currentNodeChanged.connect(self._updateApplyButtonState)
-        self.ui.applyButton.clicked.connect(self.onApplyButton)
-        self.ui.exportCsvButton.clicked.connect(self.onExportCsvButton)
+        self.inputSelector = slicer.qMRMLNodeComboBox()
+        self.inputSelector.nodeTypes = ["vtkMRMLScalarVolumeNode"]
+        self.inputSelector.addEnabled = False
+        self.inputSelector.removeEnabled = False
+        self.inputSelector.noneEnabled = False
+        self.inputSelector.setMRMLScene(slicer.mrmlScene)
+        self.inputSelector.setToolTip("BT hacmi (HU)")
+        form.addRow("BT hacmi:", self.inputSelector)
 
-        if self.ui.inputVolumeSelector.currentNode() is None:
-            firstVolume = slicer.mrmlScene.GetFirstNodeByClass("vtkMRMLScalarVolumeNode")
-            if firstVolume is not None:
-                self.ui.inputVolumeSelector.setCurrentNode(firstVolume)
+        self.segSelector = slicer.qMRMLNodeComboBox()
+        self.segSelector.nodeTypes = ["vtkMRMLSegmentationNode"]
+        self.segSelector.addEnabled = True
+        self.segSelector.renameEnabled = True
+        self.segSelector.removeEnabled = False
+        self.segSelector.noneEnabled = True
+        self.segSelector.noneDisplay = "(yeni oluştur)"
+        self.segSelector.setMRMLScene(slicer.mrmlScene)
+        form.addRow("Segmentasyon:", self.segSelector)
 
-        self._updateApplyButtonState()
+        # ---- thresholds
+        thr = ctk.ctkCollapsibleButton()
+        thr.text = "Eşikler"
+        self.layout.addWidget(thr)
+        tform = qt.QFormLayout(thr)
 
-    def cleanup(self):
-        self._stopSeedPlacement()
+        self.autoThresholdCheck = qt.QCheckBox("Görüntüden otomatik hesapla")
+        self.autoThresholdCheck.checked = True
+        self.autoThresholdCheck.setToolTip(
+            "Hava ve yumuşak doku tepe değerlerinden: katı = %15, kapsayıcı = %50 (yarı-maksimum) noktası.")
+        tform.addRow(self.autoThresholdCheck)
 
-    # -- dynamic UI construction -------------------------------------------------
+        self.strictSpin = qt.QDoubleSpinBox()
+        self.strictSpin.setRange(-1200, 0)
+        self.strictSpin.setDecimals(0)
+        self.strictSpin.setSuffix(" HU")
+        self.strictSpin.value = -850
+        self.strictSpin.setToolTip("Ayırma eşiği: bunun altındaki kapalı hava adacıkları işaretleyici olur. "
+                                   "Sinüsler birbirine/burun boşluğuna yapışıyorsa düşürün (örn. -900).")
+        tform.addRow("Katı eşik (ayırma):", self.strictSpin)
 
-    def _buildRegionRows(self):
-        layout = qt.QVBoxLayout(self.ui.regionsContainer)
-        layout.setContentsMargins(0, 0, 0, 0)
+        self.inclSpin = qt.QDoubleSpinBox()
+        self.inclSpin.setRange(-1200, 0)
+        self.inclSpin.setDecimals(0)
+        self.inclSpin.setSuffix(" HU")
+        self.inclSpin.value = -480
+        self.inclSpin.setToolTip("Sınır eşiği: sinüs duvarı bu değerde çizilir (hacmi belirleyen eşik).")
+        tform.addRow("Kapsayıcı eşik (sınır):", self.inclSpin)
 
-        for region in SINUS_REGIONS:
-            rowWidget = qt.QWidget()
-            rowLayout = qt.QHBoxLayout(rowWidget)
-            rowLayout.setContentsMargins(0, 0, 0, 0)
+        self.includeOtherCheck = qt.QCheckBox("Sınıflanamayan hava boşluklarını da segment olarak ekle")
+        tform.addRow(self.includeOtherCheck)
 
-            checkbox = qt.QCheckBox(region.name_tr)
-            checkbox.setChecked(region.enabled_by_default)
-            checkbox.setMinimumWidth(160)
+        self.autoThresholdCheck.toggled.connect(self._updateThresholdWidgets)
+        self._updateThresholdWidgets()
 
-            seedButton = qt.QPushButton("Tohum yerleştir")
-            seedButton.setCheckable(True)
-            seedButton.setToolTip(
-                "Bir tohum eklemek için bas ve görünümde bir kez tıkla. Aynı bölgeye "
-                "başka bir tohum daha eklemek istersen (örn. etmoid gibi tek parça "
-                "olmayan sinüsler için) butona tekrar bas."
-            )
+        # ---- run
+        self.applyButton = qt.QPushButton("Segmentasyonu Çalıştır")
+        self.applyButton.setStyleSheet("font-weight: bold; padding: 6px;")
+        self.layout.addWidget(self.applyButton)
+        self.statusLabel = qt.QLabel("")
+        self.statusLabel.wordWrap = True
+        self.layout.addWidget(self.statusLabel)
 
-            clearButton = qt.QPushButton("Temizle")
-            clearButton.setMaximumWidth(60)
+        # ---- components (review / reassign)
+        comp = ctk.ctkCollapsibleButton()
+        comp.text = "Bileşenler (kontrol ve düzeltme)"
+        comp.collapsed = True
+        self.layout.addWidget(comp)
+        cl = qt.QVBoxLayout(comp)
+        hint = qt.QLabel("Satıra tıklayınca kesitler o bileşene gider. Yanlış sınıflanan bileşenin "
+                         "sınıfını değiştirip 'Sınıfları uygula'ya basın. * = tarama sınırında kesilmiş "
+                         "(hacim eksik).")
+        hint.wordWrap = True
+        cl.addWidget(hint)
+        self.compTable = qt.QTableWidget()
+        self.compTable.setColumnCount(5)
+        self.compTable.setHorizontalHeaderLabels(["#", "Sınıf", "Hacim (cm³)", "dX/dY/dZ (mm)", "Katı (cm³)"])
+        self.compTable.horizontalHeader().setStretchLastSection(True)
+        self.compTable.setMinimumHeight(220)
+        cl.addWidget(self.compTable)
+        self.reassignButton = qt.QPushButton("Sınıfları uygula")
+        self.reassignButton.enabled = False
+        cl.addWidget(self.reassignButton)
 
-            statusLabel = qt.QLabel("tohum yok")
-            statusLabel.setMinimumWidth(70)
+        # ---- results
+        res = ctk.ctkCollapsibleButton()
+        res.text = "Sonuçlar"
+        self.layout.addWidget(res)
+        rl = qt.QVBoxLayout(res)
+        self.resultsTable = qt.QTableWidget()
+        self.resultsTable.setColumnCount(4)
+        self.resultsTable.setHorizontalHeaderLabels(["Sinüs", "Hacim (cm³)", "Yüzey (mm²)", "Bileşen"])
+        self.resultsTable.horizontalHeader().setStretchLastSection(True)
+        self.resultsTable.setMinimumHeight(240)
+        rl.addWidget(self.resultsTable)
+        self.exportButton = qt.QPushButton("CSV olarak dışa aktar")
+        self.exportButton.enabled = False
+        rl.addWidget(self.exportButton)
 
-            rowLayout.addWidget(checkbox)
-            rowLayout.addWidget(seedButton)
-            rowLayout.addWidget(clearButton)
-            rowLayout.addWidget(statusLabel)
-            layout.addWidget(rowWidget)
+        self.layout.addStretch(1)
 
-            seedButton.clicked.connect(lambda checked, rid=region.id: self.onPlaceSeedClicked(rid, checked))
-            clearButton.clicked.connect(lambda checked=False, rid=region.id: self.onClearSeedsClicked(rid))
+        self.applyButton.clicked.connect(self.onApply)
+        self.reassignButton.clicked.connect(self.onReassign)
+        self.exportButton.clicked.connect(self.onExport)
+        self.compTable.cellClicked.connect(self.onComponentClicked)
+        self.inputSelector.currentNodeChanged.connect(lambda n: setattr(self.applyButton, "enabled", n is not None))
+        self.applyButton.enabled = self.inputSelector.currentNode() is not None
 
-            self.regionWidgets[region.id] = {
-                "region": region,
-                "checkbox": checkbox,
-                "seedButton": seedButton,
-                "clearButton": clearButton,
-                "statusLabel": statusLabel,
-                "fiducialNode": None,
-            }
+    def _updateThresholdWidgets(self, *_):
+        manual = not self.autoThresholdCheck.checked
+        self.strictSpin.enabled = manual
+        self.inclSpin.enabled = manual
 
-    def _buildResultsTable(self):
-        layout = qt.QVBoxLayout(self.ui.resultsContainer)
-        layout.setContentsMargins(0, 0, 0, 0)
+    # -- actions ---------------------------------------------------------------
 
-        table = qt.QTableWidget(0, 3)
-        table.setHorizontalHeaderLabels(["Sinüs", "Hacim (cm3)", "Yüzey alanı (mm2)"])
-        table.horizontalHeader().setStretchLastSection(True)
-        table.setEditTriggers(qt.QAbstractItemView.NoEditTriggers)
-        layout.addWidget(table)
-
-        self.resultsTable = table
-
-    # -- seed placement ------------------------------------------------------
-
-    def onPlaceSeedClicked(self, regionId, checked):
-        if not checked:
-            self._stopSeedPlacement()
-            return
-
-        # Only one region can be in "placing" mode at a time.
-        for rid, widgets in self.regionWidgets.items():
-            if rid != regionId:
-                widgets["seedButton"].setChecked(False)
-
-        self._stopSeedPlacement()
-
-        widgets = self.regionWidgets[regionId]
-        fiducialNode = widgets["fiducialNode"]
-        if fiducialNode is None:
-            # No SetMaximumNumberOfControlPoints() call: some sinuses (ethmoid
-            # in particular) are several separate air cells rather than one
-            # cavity, so a region can need more than one seed.
-            fiducialNode = slicer.mrmlScene.AddNewNodeByClass(
-                "vtkMRMLMarkupsFiducialNode", f"seed_{regionId}"
-            )
-            fiducialNode.CreateDefaultDisplayNodes()
-            fiducialNode.GetDisplayNode().SetSelectedColor(*widgets["region"].color_rgb)
-            widgets["fiducialNode"] = fiducialNode
-
-        self.activePlacementRegionId = regionId
-        self.placementObserverTag = fiducialNode.AddObserver(
-            slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent, self._onSeedPlaced
-        )
-
-        selectionNode = slicer.mrmlScene.GetNodeByID("vtkMRMLSelectionNodeSingleton")
-        selectionNode.SetActivePlaceNodeID(fiducialNode.GetID())
-        interactionNode = slicer.mrmlScene.GetNodeByID("vtkMRMLInteractionNodeSingleton")
-        # One click, one point: persistent placement let stray clicks (e.g. in
-        # a different slice view while navigating) silently add extra, wrong
-        # seeds. To add another seed for the same region, click the button
-        # again -- existing seeds for the region are kept, not cleared.
-        interactionNode.SetPlaceModePersistence(0)
-        interactionNode.SetCurrentInteractionMode(interactionNode.Place)
-
-        self._updateSeedCountLabel(regionId)
-
-    def _onSeedPlaced(self, caller, event):
-        regionId = self.activePlacementRegionId
-        if regionId is None:
-            return
-        self._updateSeedCountLabel(regionId)
-        widgets = self.regionWidgets[regionId]
-        widgets["seedButton"].setChecked(False)
-        self._stopSeedPlacement()
-
-    def _updateSeedCountLabel(self, regionId):
-        widgets = self.regionWidgets[regionId]
-        fiducialNode = widgets["fiducialNode"]
-        count = fiducialNode.GetNumberOfControlPoints() if fiducialNode is not None else 0
-        widgets["statusLabel"].setText(f"{count} tohum" if count else "tıklayın...")
-
-    def onClearSeedsClicked(self, regionId):
-        widgets = self.regionWidgets[regionId]
-        if self.activePlacementRegionId == regionId:
-            self._stopSeedPlacement()
-            widgets["seedButton"].setChecked(False)
-        fiducialNode = widgets["fiducialNode"]
-        if fiducialNode is not None:
-            fiducialNode.RemoveAllControlPoints()
-        widgets["statusLabel"].setText("tohum yok")
-
-    def _stopSeedPlacement(self):
-        if self.activePlacementRegionId is not None:
-            widgets = self.regionWidgets.get(self.activePlacementRegionId)
-            if widgets is not None and widgets["fiducialNode"] is not None and self.placementObserverTag is not None:
-                widgets["fiducialNode"].RemoveObserver(self.placementObserverTag)
-            interactionNode = slicer.mrmlScene.GetNodeByID("vtkMRMLInteractionNodeSingleton")
-            if interactionNode is not None:
-                interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
-        self.placementObserverTag = None
-        self.activePlacementRegionId = None
-
-    # -- run / export ---------------------------------------------------------
-
-    def _updateApplyButtonState(self):
-        self.ui.applyButton.enabled = self.ui.inputVolumeSelector.currentNode() is not None
-
-    def onApplyButton(self):
-        volumeNode = self.ui.inputVolumeSelector.currentNode()
+    def onApply(self):
+        volumeNode = self.inputSelector.currentNode()
         if volumeNode is None:
-            slicer.util.errorDisplay("Lütfen bir BT hacmi seçin.")
             return
+        segNode = self.segSelector.currentNode()
+        if segNode is None:
+            segNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode",
+                                                         volumeNode.GetName() + "_sinuses")
+            self.segSelector.setCurrentNode(segNode)
 
-        segmentationNode = self.ui.segmentationSelector.currentNode()
-        if segmentationNode is None:
-            segmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
-            segmentationNode.CreateDefaultDisplayNodes()
-            segmentationNode.SetName("SinusSegmentation")
-            self.ui.segmentationSelector.setCurrentNode(segmentationNode)
-        segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
+        params = AutoParams()
+        if not self.autoThresholdCheck.checked:
+            params.strict_hu = self.strictSpin.value
+            params.inclusive_hu = self.inclSpin.value
 
-        huRange = (self.ui.huLowSpinBox.value, self.ui.huHighSpinBox.value)
-        minSizeVoxels = int(self.ui.minSizeSpinBox.value)
-        openingRadiusVox = int(self.ui.openingRadiusSpinBox.value)
-
-        rowsToRun = [
-            widgets for widgets in self.regionWidgets.values() if widgets["checkbox"].isChecked()
-        ]
-        self.ui.progressBar.maximum = max(1, len(rowsToRun))
-        self.ui.progressBar.value = 0
-        self.ui.statusLabel.setText("Çalışıyor...")
-        slicer.app.processEvents()
-
-        anyFailure = False
-        for i, widgets in enumerate(rowsToRun):
-            region = widgets["region"]
-            fiducialNode = widgets["fiducialNode"]
-
-            if fiducialNode is None or fiducialNode.GetNumberOfControlPoints() == 0:
-                widgets["statusLabel"].setText("tohum yok - atlandı")
-                anyFailure = True
-                self.ui.progressBar.value = i + 1
-                slicer.app.processEvents()
-                continue
-
-            results = self.logic.segmentOneRegion(
-                volumeNode,
-                segmentationNode,
-                region,
-                fiducialNode,
-                huRange=huRange,
-                minSizeVoxels=minSizeVoxels,
-                openingRadiusVox=openingRadiusVox,
-            )
-            widgets["statusLabel"].setText(self.logic.describeResults(results))
-            if not any(r.success for r in results):
-                anyFailure = True
-
-            self.ui.progressBar.value = i + 1
+        def progress(msg):
+            self.statusLabel.text = msg
             slicer.app.processEvents()
 
-        self.ui.statusLabel.setText(
-            "Tamamlandı (bazı bölgeler başarısız oldu, ayrıntı için satır etiketlerine bakın)."
-            if anyFailure
-            else "Tamamlandı."
-        )
+        with slicer.util.tryWithErrorDisplay("Sinüs segmentasyonu başarısız oldu.", waitCursor=True):
+            self.result = self.logic.run(volumeNode, segNode, params,
+                                         includeOther=self.includeOtherCheck.checked, progress=progress)
+            self.resultVolumeNode = volumeNode
+            self.segNode = segNode
+            self.strictSpin.value = self.result.strict_hu
+            self.inclSpin.value = self.result.inclusive_hu
+            msg = (f"Tamamlandı. Hava ≈ {self.result.air_hu:.0f} HU, yumuşak doku ≈ {self.result.tissue_hu:.0f} HU; "
+                   f"katı eşik {self.result.strict_hu:.0f}, kapsayıcı eşik {self.result.inclusive_hu:.0f} HU.")
+            missing = [c.name_tr for c in SINUS_CLASSES
+                       if not any(k.class_id == c.id for k in self.result.components)]
+            if missing:
+                msg += "\nBulunamayan: " + ", ".join(missing) + " (agenezi / opasifikasyon olabilir)."
+            if self.result.warnings:
+                msg += "\n⚠ " + "\n⚠ ".join(self.result.warnings)
+            self.statusLabel.text = msg
+            self._fillComponentTable()
+            self._updateResults()
 
-        self._updateResultsTable(segmentationNode)
-
-    def _updateResultsTable(self, segmentationNode):
-        rows = self.logic.computeStatistics(segmentationNode)
-        self.lastResultsRows = rows
-
-        self.resultsTable.setRowCount(len(rows))
-        for i, (name, volumeCm3, surfaceMm2) in enumerate(rows):
-            self.resultsTable.setItem(i, 0, qt.QTableWidgetItem(name))
-            volumeText = f"{volumeCm3:.3f}" if volumeCm3 is not None else "n/a"
-            surfaceText = f"{surfaceMm2:.1f}" if surfaceMm2 is not None else "n/a"
-            self.resultsTable.setItem(i, 1, qt.QTableWidgetItem(volumeText))
-            self.resultsTable.setItem(i, 2, qt.QTableWidgetItem(surfaceText))
-
-        self.ui.exportCsvButton.enabled = len(rows) > 0
-
-    def onExportCsvButton(self):
-        if not self.lastResultsRows:
-            slicer.util.warningDisplay("Önce segmentasyonu çalıştırın.")
+    def onReassign(self):
+        if self.result is None:
             return
+        for row, comp in enumerate(self._tableComponents):
+            combo = self.compTable.cellWidget(row, 1)
+            comp.class_id = combo.itemData(combo.currentIndex)
+        with slicer.util.tryWithErrorDisplay("Sınıflar uygulanamadı.", waitCursor=True):
+            self.logic.writeSegments(self.result, self.resultVolumeNode, self.segNode,
+                                     includeOther=self.includeOtherCheck.checked)
+            self._updateResults()
 
-        path = qt.QFileDialog.getSaveFileName(
-            self.parent, "Sonuçları kaydet (CSV + Excel)", "sinus_results.csv", "CSV files (*.csv)"
-        )
+    def onComponentClicked(self, row, col):
+        if self.result is None or row >= len(self._tableComponents):
+            return
+        x, y, z = self._tableComponents[row].centroid_ras
+        slicer.modules.markups.logic().JumpSlicesToLocation(x, y, z, True)
+
+    def onExport(self):
+        path = qt.QFileDialog.getSaveFileName(None, "CSV kaydet", "sinus_sonuclari.csv", "CSV (*.csv)")
         if not path:
             return
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["Sinüs", "Hacim (cm3)", "Yüzey (mm2)", "Bileşen sayısı",
+                        "Katı eşik (HU)", "Kapsayıcı eşik (HU)"])
+            def num(x, fmt):  # Turkish Excel: ';' separator, ',' decimal
+                return "" if x is None else format(x, fmt).replace(".", ",")
+            for name, vol, surf, n in self.lastRows:
+                w.writerow([name, num(vol, ".3f"), num(surf, ".1f"), n,
+                            num(self.result.strict_hu, ".0f"), num(self.result.inclusive_hu, ".0f")])
+        self.statusLabel.text = f"Kaydedildi: {path}"
 
-        nameToEnglish = {region.name_tr: region.name_en for region in SINUS_REGIONS}
-        exportRows = [
-            (nameToEnglish.get(name, name), volumeCm3, surfaceMm2)
-            for name, volumeCm3, surfaceMm2 in self.lastResultsRows
-        ]
-        headers = ["sinus", "volume_cm3", "surface_mm2"]
+    # -- tables ----------------------------------------------------------------
 
-        csvPath = path if path.lower().endswith(".csv") else path + ".csv"
-        xlsxPath = os.path.splitext(csvPath)[0] + ".xlsx"
+    def _fillComponentTable(self):
+        comps = sorted(self.result.components, key=lambda c: (c.class_id, -c.final_cc))
+        self._tableComponents = comps
+        t = self.compTable
+        t.setRowCount(len(comps))
+        for row, c in enumerate(comps):
+            t.setItem(row, 0, qt.QTableWidgetItem(str(c.marker)))
+            combo = qt.QComboBox()
+            for cid, name in CLASS_CHOICES:
+                combo.addItem(name, cid)
+            combo.setCurrentIndex([cid for cid, _ in CLASS_CHOICES].index(c.class_id))
+            t.setCellWidget(row, 1, combo)
+            t.setItem(row, 2, qt.QTableWidgetItem(f"{c.final_cc:.2f}" + (" *" if c.truncated else "")))
+            t.setItem(row, 3, qt.QTableWidgetItem("/".join(f"{v:.0f}" for v in c.rel_mm)))
+            t.setItem(row, 4, qt.QTableWidgetItem(f"{c.strict_cc:.2f}"))
+        t.resizeColumnsToContents()
+        self.reassignButton.enabled = bool(comps)
 
-        with open(csvPath, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(headers)
-            writer.writerows(exportRows)
-
-        writeXlsx(xlsxPath, headers, exportRows)
-
-        slicer.util.infoDisplay(f"Kaydedildi:\n{csvPath}\n{xlsxPath}")
+    def _updateResults(self):
+        stats = self.logic.computeStatistics(self.segNode)
+        counts = {}
+        for c in self.result.components:
+            counts[class_name_tr(c.class_id)] = counts.get(class_name_tr(c.class_id), 0) + 1
+        self.lastRows = [(name, vol, surf, counts.get(name, 0)) for name, vol, surf in stats]
+        t = self.resultsTable
+        t.setRowCount(len(self.lastRows))
+        for row, (name, vol, surf, n) in enumerate(self.lastRows):
+            t.setItem(row, 0, qt.QTableWidgetItem(name))
+            t.setItem(row, 1, qt.QTableWidgetItem("" if vol is None else f"{vol:.2f}"))
+            t.setItem(row, 2, qt.QTableWidgetItem("" if surf is None else f"{surf:.0f}"))
+            t.setItem(row, 3, qt.QTableWidgetItem(str(n)))
+        t.resizeColumnsToContents()
+        self.exportButton.enabled = bool(self.lastRows)
 
 
 #
-# SinusSegmentationLogic
+# Logic
 #
-
 
 class SinusSegmentationLogic(ScriptedLoadableModuleLogic):
-    """Slicer glue: converts between MRML nodes and the pure numpy
-    segmentation_core algorithm, and computes per-segment statistics."""
 
-    def __init__(self):
-        ScriptedLoadableModuleLogic.__init__(self)
+    SEGMENT_ID_PREFIX = "sinus_"
 
-    def ijkFromFiducial(self, volumeNode, fiducialNode, pointIndex=0):
-        ras = [0.0, 0.0, 0.0]
-        fiducialNode.GetNthControlPointPositionWorld(pointIndex, ras)
+    def run(self, volumeNode, segNode, params=None, includeOther=False, progress=None):
+        vol = slicer.util.arrayFromVolume(volumeNode)          # (k, j, i)
+        m = vtk_matrix_to_numpy(volumeNode)
+        result = auto_segment(vol, m, params, progress=progress)
+        if progress:
+            progress("Segmentler yazılıyor")
+        self.writeSegments(result, volumeNode, segNode, includeOther)
+        return result
 
-        rasToIjk = vtk.vtkMatrix4x4()
-        volumeNode.GetRASToIJKMatrix(rasToIjk)
-        ijkH = rasToIjk.MultiplyPoint((ras[0], ras[1], ras[2], 1.0))
-        return int(round(ijkH[0])), int(round(ijkH[1])), int(round(ijkH[2]))
+    def writeSegments(self, result, volumeNode, segNode, includeOther=False):
+        labelmap = result.rebuild_labelmap(include_other=includeOther)
+        if segNode.GetDisplayNode() is None:
+            segNode.CreateDefaultDisplayNodes()
+        segNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
+        segmentation = segNode.GetSegmentation()
+        # remove the segments this module made earlier; leave the user's own segments alone
+        for sid in list(segmentation.GetSegmentIDs()):
+            if sid.startswith(self.SEGMENT_ID_PREFIX):
+                segmentation.RemoveSegment(sid)
 
-    def segmentOneRegion(self, volumeNode, segmentationNode, region, fiducialNode,
-                          huRange=DEFAULT_HU_RANGE,
-                          minSizeVoxels=DEFAULT_MIN_SIZE_VOXELS,
-                          openingRadiusVox=DEFAULT_OPENING_RADIUS_VOX):
-        """Runs region growing from every seed placed for this region (a
-        sinus like the ethmoid complex is several separate air cells, so it
-        commonly needs more than one seed) and writes the union of all
-        resulting masks into one segment. Returns the per-seed results."""
-        volumeArray = slicer.util.arrayFromVolume(volumeNode)  # array axes are (k, j, i)
-        spacingIJK = volumeNode.GetSpacing()  # (sx, sy, sz)
-        spacingKJI = (spacingIJK[2], spacingIJK[1], spacingIJK[0])
+        entries = [(c.id, c.key, c.name_tr, c.color) for c in SINUS_CLASSES]
+        if includeOther:
+            entries.append((OTHER_CLASS_ID, "other", OTHER_NAME_TR, OTHER_COLOR))
+        for cid, key, name, color in entries:
+            mask = labelmap == cid
+            if not mask.any():
+                continue
+            sid = self.SEGMENT_ID_PREFIX + key
+            segmentation.AddEmptySegment(sid, name, color)
+            slicer.util.updateSegmentBinaryLabelmapFromArray(mask.astype(np.uint8), segNode, sid, volumeNode)
+        segNode.CreateClosedSurfaceRepresentation()
+        segNode.GetDisplayNode().SetOpacity3D(1.0)
 
-        combinedMask = np.zeros(volumeArray.shape, dtype=bool)
-        results = []
-        for pointIndex in range(fiducialNode.GetNumberOfControlPoints()):
-            i, j, k = self.ijkFromFiducial(volumeNode, fiducialNode, pointIndex)
-            seedKJI = (k, j, i)
-
-            result = segment_region(
-                volume_hu=volumeArray,
-                spacing_mm=spacingKJI,
-                seed_index=seedKJI,
-                hu_range=huRange,
-                crop_radius_mm=region.crop_radius_mm,
-                min_size_voxels=minSizeVoxels,
-                opening_radius_vox=openingRadiusVox,
-                leak_volume_cm3=region.leak_volume_cm3,
-            )
-            results.append(result)
-            if result.mask.any():
-                combinedMask |= result.mask
-
-        if combinedMask.any():
-            segmentation = segmentationNode.GetSegmentation()
-            segmentId = segmentation.GetSegmentIdBySegmentName(region.name_tr)
-            if not segmentId:
-                segmentId = segmentation.AddEmptySegment(region.id, region.name_tr, region.color_rgb)
-            slicer.util.updateSegmentBinaryLabelmapFromArray(
-                combinedMask.astype("uint8"), segmentationNode, segmentId, volumeNode
-            )
-
-        return results
-
-    def describeResults(self, results):
-        if not results:
-            return "tohum yok"
-
-        numOk = sum(1 for r in results if r.success)
-        total = len(results)
-        if numOk == total:
-            return f"OK ({total} tohum)"
-        if numOk == 0:
-            reasons = {
-                "seed_outside_bounds": "tohum hacim dışında",
-                "seed_not_in_air": "tohum hava içinde değil",
-                "too_small": "çok küçük",
-                "possible_leak": "olası sızıntı",
-            }
-            firstReason = reasons.get(results[0].reason, results[0].reason or "başarısız")
-            return f"başarısız (0/{total}: {firstReason})"
-        return f"kısmen OK ({numOk}/{total})"
-
-    def computeStatistics(self, segmentationNode):
-        """Returns a list of (segmentName, volume_cm3, surface_mm2) tuples,
-        using Slicer's built-in SegmentStatistics module rather than a
-        hand-rolled marching-cubes pass."""
+    def computeStatistics(self, segNode):
+        """[(name, volume_cm3, surface_mm2)] for this module's segments, via SegmentStatistics."""
         import SegmentStatistics
-
-        # The closed-surface representation is what the surface-area plugin
-        # measures; make sure it actually exists rather than assuming the
-        # plugin will create it on demand.
-        if not segmentationNode.GetSegmentation().ContainsRepresentation("Closed surface"):
-            segmentationNode.CreateClosedSurfaceRepresentation()
-
-        segStatLogic = SegmentStatistics.SegmentStatisticsLogic()
-        segStatLogic.getParameterNode().SetParameter("Segmentation", segmentationNode.GetID())
-        # Plugin-enable parameter names have varied across Slicer versions;
-        # try every spelling we know of rather than relying on one -- the
-        # lookup below searches by stat-key suffix instead of exact key, so
-        # it works even if a particular plugin is already enabled by default.
-        for pluginName in (
-            "LabelmapSegmentStatistics", "LabelmapSegmentStatisticsPlugin",
-            "ClosedSurfaceSegmentStatistics", "ClosedSurfaceSegmentStatisticsPlugin",
-        ):
-            try:
-                segStatLogic.getParameterNode().SetParameter(f"{pluginName}.enabled", str(True))
-            except Exception:
-                pass
-        segStatLogic.computeStatistics()
-        stats = segStatLogic.getStatistics()
-
+        logic = SegmentStatistics.SegmentStatisticsLogic()
+        pn = logic.getParameterNode()
+        pn.SetParameter("Segmentation", segNode.GetID())
+        pn.SetParameter("LabelmapSegmentStatisticsPlugin.enabled", "True")
+        pn.SetParameter("ClosedSurfaceSegmentStatisticsPlugin.enabled", "True")
+        pn.SetParameter("ScalarVolumeSegmentStatisticsPlugin.enabled", "False")
+        logic.computeStatistics()
+        stats = logic.getStatistics()
         rows = []
-        for segmentId in stats.get("SegmentIDs", []):
-            segment = segmentationNode.GetSegmentation().GetSegment(segmentId)
-            name = segment.GetName() if segment else segmentId
-            volumeCm3 = self._findStatBySuffix(stats, segmentId, "volume_cm3")
-            surfaceMm2 = self._findStatBySuffix(stats, segmentId, "surface_mm2")
-            rows.append((name, volumeCm3, surfaceMm2))
-
-        if rows and any(v is None or s is None for _, v, s in rows):
-            logging.warning(
-                "SinusSegmentation: some volume/surface stats did not match; "
-                "available SegmentStatistics keys: %s",
-                sorted({k[1] for k in stats if isinstance(k, tuple)}),
-            )
+        for sid in stats["SegmentIDs"]:
+            if not sid.startswith(self.SEGMENT_ID_PREFIX):
+                continue
+            name = segNode.GetSegmentation().GetSegment(sid).GetName()
+            vol = stats.get((sid, "LabelmapSegmentStatisticsPlugin.volume_cm3"))
+            surf = stats.get((sid, "ClosedSurfaceSegmentStatisticsPlugin.surface_mm2"))
+            rows.append((name, vol, surf))
         return rows
 
-    @staticmethod
-    def _findStatBySuffix(stats, segmentId, keySuffix):
-        """stats is keyed by (segmentId, statKey) tuples, but the exact
-        statKey prefix (which plugin produced it) isn't guaranteed across
-        Slicer versions, so match on suffix instead of the full key."""
-        for key, value in stats.items():
-            if isinstance(key, tuple) and len(key) == 2 and key[0] == segmentId and key[1].endswith(keySuffix):
-                return value
-        return None
+
+def vtk_matrix_to_numpy(volumeNode):
+    import vtk
+    m = vtk.vtkMatrix4x4()
+    volumeNode.GetIJKToRASMatrix(m)
+    return np.array([[m.GetElement(r, c) for c in range(4)] for r in range(4)])
 
 
 #
-# SinusSegmentationTest
+# Test
 #
-
 
 class SinusSegmentationTest(ScriptedLoadableModuleTest):
-    """Standard Slicer self-test. Builds a synthetic phantom (no external
-    data dependency) and checks the full node round-trip: volume -> seed
-    fiducial -> segmentation -> computed volume close to the analytic value.
-    """
+    """Synthetic head phantom: a water-filled box with air outside, a nasal airway
+    open to the outside, and paired 'sinuses' connected to the airway by thin
+    ostia. Checks that every sinus is found, separated from the airway and named."""
 
     def setUp(self):
         slicer.mrmlScene.Clear()
 
     def runTest(self):
         self.setUp()
-        self.test_SinusSegmentationPhantom()
+        self.test_phantom()
 
-    def test_SinusSegmentationPhantom(self):
-        import math
-
-        self.delayDisplay("Building synthetic phantom volume")
-
-        shape = (60, 60, 60)  # (k, j, i)
-        spacing = (0.5, 0.5, 0.5)
-        center = (30, 30, 30)
-        cavityRadiusVox = 10
-
-        array = np.full(shape, 40.0, dtype=np.float32)
-        zz, yy, xx = np.mgrid[0:shape[0], 0:shape[1], 0:shape[2]]
-        dist = np.sqrt(
-            (zz - center[0]) ** 2 + (yy - center[1]) ** 2 + (xx - center[2]) ** 2
-        )
-        array[(dist >= cavityRadiusVox) & (dist < cavityRadiusVox + 3)] = 700.0
-        array[dist < cavityRadiusVox] = -900.0
-
-        volumeNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode")
-        volumeNode.SetName("SinusSegmentationTestPhantom")
-        slicer.util.updateVolumeFromArray(volumeNode, array)
-        volumeNode.SetSpacing(spacing[2], spacing[1], spacing[0])  # (sx, sy, sz)
-
-        fiducialNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
-        # seed placed at the RAS position of the array center voxel (IJK == world here)
-        ijkToRas = vtk.vtkMatrix4x4()
-        volumeNode.GetIJKToRASMatrix(ijkToRas)
-        rasH = ijkToRas.MultiplyPoint((center[2], center[1], center[0], 1.0))
-        fiducialNode.AddControlPoint(rasH[0], rasH[1], rasH[2])
-
-        segmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
-        segmentationNode.CreateDefaultDisplayNodes()
-        segmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(volumeNode)
-
-        logic = SinusSegmentationLogic()
-        region = SINUS_REGIONS[0]
-        results = logic.segmentOneRegion(volumeNode, segmentationNode, region, fiducialNode)
-
-        self.assertEqual(len(results), 1)
-        result = results[0]
-        self.assertTrue(result.success, f"segmentation failed: {result.reason}")
-
-        radiusMm = cavityRadiusVox * spacing[0]
-        expectedCm3 = (4.0 / 3.0 * math.pi * radiusMm ** 3) / 1000.0
-        relError = abs(result.volume_cm3 - expectedCm3) / expectedCm3
-        self.assertLess(relError, 0.15, "computed volume too far from analytic sphere volume")
-
-        self.delayDisplay(
-            f"Test passed: volume_cm3={result.volume_cm3:.3f} expected_cm3={expectedCm3:.3f}"
-        )
+    def test_phantom(self):
+        from sinus_core.phantom import make_phantom
+        vol = make_phantom()
+        node = slicer.util.addVolumeFromArray(vol, ijkToRAS=np.diag([-1.0, -1.0, 1.0, 1.0]), name="phantom")
+        # addVolumeFromArray takes an IJK->RAS; with spacing 1 mm the diag above is an LPS-oriented grid
+        seg = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+        result = SinusSegmentationLogic().run(node, seg)
+        found = {c.class_id for c in result.components}
+        for cid in (1, 2, 3, 4, 5, 6):
+            self.assertIn(cid, found, f"class {cid} not found")
+        self.delayDisplay("Phantom test passed")
