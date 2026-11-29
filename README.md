@@ -138,12 +138,15 @@ which ship with Slicer. Nothing is downloaded and no data leaves the computer.
 1. Load the CT and open **Paranasal Sinus Segmentation**.
 2. Choose the CT and, optionally, an existing segmentation. Leave it empty to
    create a new one. Only this module's own segments are replaced on re-runs.
-3. Click **Segmentasyonu Çalıştır**. It takes about 10 s on a 512×512×200 scan.
-4. Check the result under **Bileşenler**. Clicking a row moves the slice views to
+3. Click **Apply**. It takes about 10 s on a 512×512×200 scan.
+4. Check the result under **Components**. Clicking a row moves the slice views to
    that air pocket. If one is misnamed, change its class and click
-   **Sınıfları uygula**. Nothing is recomputed.
-5. Volumes and surface areas appear under **Sonuçlar**. **CSV** export uses
-   Turkish Excel format (`;` separator, `,` decimal) and includes both thresholds.
+   **Apply classes**. Nothing is recomputed.
+5. Volumes and surface areas appear under **Results**. **Export to CSV** writes
+   them together with both thresholds.
+
+Segments are named with Terminologia Anatomica terms (e.g. *Sinus maxillaris
+dexter*, *Cellulae ethmoidales sinistrae*).
 
 If two sinuses come out merged, lower the strict threshold (e.g. −900 HU). If
 the walls look eroded, raise the inclusive threshold.

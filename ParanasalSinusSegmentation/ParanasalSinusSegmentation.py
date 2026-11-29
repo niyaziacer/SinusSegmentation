@@ -22,16 +22,16 @@ for _m in list(sys.modules):
 
 from sinus_core import (  # noqa: E402
     OTHER_CLASS_ID,
-    OTHER_NAME_TR,
+    OTHER_NAME,
     SINUS_CLASSES,
     AutoParams,
     auto_segment,
     class_by_id,
-    class_name_tr,
+    class_name,
 )
 from sinus_core.anatomy import OTHER_COLOR  # noqa: E402
 
-CLASS_CHOICES = [(c.id, c.name_tr) for c in SINUS_CLASSES] + [(OTHER_CLASS_ID, OTHER_NAME_TR)]
+CLASS_CHOICES = [(c.id, c.name) for c in SINUS_CLASSES] + [(OTHER_CLASS_ID, OTHER_NAME)]
 
 
 #
@@ -46,13 +46,14 @@ class ParanasalSinusSegmentation(ScriptedLoadableModule):
         self.parent.dependencies = ["SegmentStatistics"]
         self.parent.contributors = ["Niyazi Acer (github.com/niyaziacer)"]
         self.parent.helpText = (
-            "Paranazal sinüsleri (maksiller, frontal, sfenoid, etmoid; sağ/sol) BT'den tohum noktası "
-            "olmadan segmente eder: katı eşikte kapalı hava adacıkları işaretleyici olur, havza "
-            "(watershed) büyütmesi bunları yarı-maksimum sınırına kadar ostiumlardan sızmadan büyütür, "
-            "ardından maksiller çifte göre anatomik konumla adlandırılır. Hacim (cm³) ve yüzey alanı "
-            "(mm²) raporlanır. https://github.com/niyaziacer/SlicerParanasalSinusSegmentation"
+            "Automatic, seed-free segmentation of the paranasal sinuses (maxillary, frontal, sphenoid, "
+            "ethmoid; right and left) on CT. Enclosed air islands at a strict threshold are used as markers; "
+            "a watershed grows them to the half-max boundary without leaking through the ostia; sinuses still "
+            "connected to the airway are cut at their narrowest neck; sinuses are named by position relative "
+            "to the maxillary pair. Reports volume (cm³) and surface area (mm²) per sinus. "
+            "See https://github.com/niyaziacer/SlicerParanasalSinusSegmentation"
         )
-        self.parent.acknowledgementText = "3D Slicer, SimpleITK ve SegmentStatistics altyapısıyla geliştirilmiştir."
+        self.parent.acknowledgementText = "Built on 3D Slicer, SimpleITK and the SegmentStatistics module."
 
 
 #
@@ -75,7 +76,7 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
 
         # ---- input / output
         io = ctk.ctkCollapsibleButton()
-        io.text = "Giriş / Çıkış"
+        io.text = "Inputs / Outputs"
         self.layout.addWidget(io)
         form = qt.QFormLayout(io)
 
@@ -85,8 +86,8 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         self.inputSelector.removeEnabled = False
         self.inputSelector.noneEnabled = False
         self.inputSelector.setMRMLScene(slicer.mrmlScene)
-        self.inputSelector.setToolTip("BT hacmi (HU)")
-        form.addRow("BT hacmi:", self.inputSelector)
+        self.inputSelector.setToolTip("CT volume in Hounsfield units")
+        form.addRow("CT volume:", self.inputSelector)
 
         self.segSelector = slicer.qMRMLNodeComboBox()
         self.segSelector.nodeTypes = ["vtkMRMLSegmentationNode"]
@@ -94,20 +95,20 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         self.segSelector.renameEnabled = True
         self.segSelector.removeEnabled = False
         self.segSelector.noneEnabled = True
-        self.segSelector.noneDisplay = "(yeni oluştur)"
+        self.segSelector.noneDisplay = "(create new)"
         self.segSelector.setMRMLScene(slicer.mrmlScene)
-        form.addRow("Segmentasyon:", self.segSelector)
+        form.addRow("Segmentation:", self.segSelector)
 
         # ---- thresholds
         thr = ctk.ctkCollapsibleButton()
-        thr.text = "Eşikler"
+        thr.text = "Thresholds"
         self.layout.addWidget(thr)
         tform = qt.QFormLayout(thr)
 
-        self.autoThresholdCheck = qt.QCheckBox("Görüntüden otomatik hesapla")
+        self.autoThresholdCheck = qt.QCheckBox("Estimate from the image")
         self.autoThresholdCheck.checked = True
         self.autoThresholdCheck.setToolTip(
-            "Hava ve yumuşak doku tepe değerlerinden: katı = %15, kapsayıcı = %50 (yarı-maksimum) noktası.")
+            "From the air and soft-tissue peaks: strict = 15 %, inclusive = 50 % (half-max) of the way from air to tissue.")
         tform.addRow(self.autoThresholdCheck)
 
         self.strictSpin = qt.QDoubleSpinBox()
@@ -115,26 +116,26 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         self.strictSpin.setDecimals(0)
         self.strictSpin.setSuffix(" HU")
         self.strictSpin.value = -850
-        self.strictSpin.setToolTip("Ayırma eşiği: bunun altındaki kapalı hava adacıkları işaretleyici olur. "
-                                   "Sinüsler birbirine/burun boşluğuna yapışıyorsa düşürün (örn. -900).")
-        tform.addRow("Katı eşik (ayırma):", self.strictSpin)
+        self.strictSpin.setToolTip("Separation threshold: enclosed air islands below it become markers. "
+                                   "Lower it (e.g. -900) if sinuses merge with each other or the nasal cavity.")
+        tform.addRow("Strict threshold (separation):", self.strictSpin)
 
         self.inclSpin = qt.QDoubleSpinBox()
         self.inclSpin.setRange(-1200, 0)
         self.inclSpin.setDecimals(0)
         self.inclSpin.setSuffix(" HU")
         self.inclSpin.value = -480
-        self.inclSpin.setToolTip("Sınır eşiği: sinüs duvarı bu değerde çizilir (hacmi belirleyen eşik).")
-        tform.addRow("Kapsayıcı eşik (sınır):", self.inclSpin)
+        self.inclSpin.setToolTip("Boundary threshold: the sinus wall is drawn at this value (it determines the volume).")
+        tform.addRow("Inclusive threshold (boundary):", self.inclSpin)
 
-        self.includeOtherCheck = qt.QCheckBox("Sınıflanamayan hava boşluklarını da segment olarak ekle")
+        self.includeOtherCheck = qt.QCheckBox("Also add unclassified air spaces as a segment")
         tform.addRow(self.includeOtherCheck)
 
         self.autoThresholdCheck.toggled.connect(self._updateThresholdWidgets)
         self._updateThresholdWidgets()
 
         # ---- run
-        self.applyButton = qt.QPushButton("Segmentasyonu Çalıştır")
+        self.applyButton = qt.QPushButton("Apply")
         self.applyButton.setStyleSheet("font-weight: bold; padding: 6px;")
         self.layout.addWidget(self.applyButton)
         self.statusLabel = qt.QLabel("")
@@ -143,37 +144,37 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
 
         # ---- components (review / reassign)
         comp = ctk.ctkCollapsibleButton()
-        comp.text = "Bileşenler (kontrol ve düzeltme)"
+        comp.text = "Components (review and correct)"
         comp.collapsed = True
         self.layout.addWidget(comp)
         cl = qt.QVBoxLayout(comp)
-        hint = qt.QLabel("Satıra tıklayınca kesitler o bileşene gider. Yanlış sınıflanan bileşenin "
-                         "sınıfını değiştirip 'Sınıfları uygula'ya basın. * = tarama sınırında kesilmiş "
-                         "(hacim eksik).")
+        hint = qt.QLabel("Click a row to jump the slice views to that component. To fix a misnamed component, "
+                         "change its class and click 'Apply classes'. * = cut by the scan range "
+                         "(volume incomplete).")
         hint.wordWrap = True
         cl.addWidget(hint)
         self.compTable = qt.QTableWidget()
         self.compTable.setColumnCount(5)
-        self.compTable.setHorizontalHeaderLabels(["#", "Sınıf", "Hacim (cm³)", "dX/dY/dZ (mm)", "Katı (cm³)"])
+        self.compTable.setHorizontalHeaderLabels(["#", "Class", "Volume (cm³)", "dX/dY/dZ (mm)", "Strict (cm³)"])
         self.compTable.horizontalHeader().setStretchLastSection(True)
         self.compTable.setMinimumHeight(220)
         cl.addWidget(self.compTable)
-        self.reassignButton = qt.QPushButton("Sınıfları uygula")
+        self.reassignButton = qt.QPushButton("Apply classes")
         self.reassignButton.enabled = False
         cl.addWidget(self.reassignButton)
 
         # ---- results
         res = ctk.ctkCollapsibleButton()
-        res.text = "Sonuçlar"
+        res.text = "Results"
         self.layout.addWidget(res)
         rl = qt.QVBoxLayout(res)
         self.resultsTable = qt.QTableWidget()
         self.resultsTable.setColumnCount(4)
-        self.resultsTable.setHorizontalHeaderLabels(["Sinüs", "Hacim (cm³)", "Yüzey (mm²)", "Bileşen"])
+        self.resultsTable.setHorizontalHeaderLabels(["Sinus", "Volume (cm³)", "Surface (mm²)", "Components"])
         self.resultsTable.horizontalHeader().setStretchLastSection(True)
         self.resultsTable.setMinimumHeight(240)
         rl.addWidget(self.resultsTable)
-        self.exportButton = qt.QPushButton("CSV olarak dışa aktar")
+        self.exportButton = qt.QPushButton("Export to CSV")
         self.exportButton.enabled = False
         rl.addWidget(self.exportButton)
 
@@ -212,19 +213,19 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
             self.statusLabel.text = msg
             slicer.app.processEvents()
 
-        with slicer.util.tryWithErrorDisplay("Sinüs segmentasyonu başarısız oldu.", waitCursor=True):
+        with slicer.util.tryWithErrorDisplay("Sinus segmentation failed.", waitCursor=True):
             self.result = self.logic.run(volumeNode, segNode, params,
                                          includeOther=self.includeOtherCheck.checked, progress=progress)
             self.resultVolumeNode = volumeNode
             self.segNode = segNode
             self.strictSpin.value = self.result.strict_hu
             self.inclSpin.value = self.result.inclusive_hu
-            msg = (f"Tamamlandı. Hava ≈ {self.result.air_hu:.0f} HU, yumuşak doku ≈ {self.result.tissue_hu:.0f} HU; "
-                   f"katı eşik {self.result.strict_hu:.0f}, kapsayıcı eşik {self.result.inclusive_hu:.0f} HU.")
-            missing = [c.name_tr for c in SINUS_CLASSES
+            msg = (f"Done. Air ≈ {self.result.air_hu:.0f} HU, soft tissue ≈ {self.result.tissue_hu:.0f} HU; "
+                   f"strict threshold {self.result.strict_hu:.0f}, inclusive threshold {self.result.inclusive_hu:.0f} HU.")
+            missing = [c.name for c in SINUS_CLASSES
                        if not any(k.class_id == c.id for k in self.result.components)]
             if missing:
-                msg += "\nBulunamayan: " + ", ".join(missing) + " (agenezi / opasifikasyon olabilir)."
+                msg += "\nNot found: " + ", ".join(missing) + " (agenesis or opacification?)."
             if self.result.warnings:
                 msg += "\n⚠ " + "\n⚠ ".join(self.result.warnings)
             self.statusLabel.text = msg
@@ -237,7 +238,7 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         for row, comp in enumerate(self._tableComponents):
             combo = self.compTable.cellWidget(row, 1)
             comp.class_id = combo.itemData(combo.currentIndex)
-        with slicer.util.tryWithErrorDisplay("Sınıflar uygulanamadı.", waitCursor=True):
+        with slicer.util.tryWithErrorDisplay("Could not apply classes.", waitCursor=True):
             self.logic.writeSegments(self.result, self.resultVolumeNode, self.segNode,
                                      includeOther=self.includeOtherCheck.checked)
             self._updateResults()
@@ -249,19 +250,20 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         slicer.modules.markups.logic().JumpSlicesToLocation(x, y, z, True)
 
     def onExport(self):
-        path = qt.QFileDialog.getSaveFileName(None, "CSV kaydet", "sinus_sonuclari.csv", "CSV (*.csv)")
+        path = qt.QFileDialog.getSaveFileName(None, "Save CSV", "paranasal_sinus_volumes.csv", "CSV (*.csv)")
         if not path:
             return
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f, delimiter=";")
-            w.writerow(["Sinüs", "Hacim (cm3)", "Yüzey (mm2)", "Bileşen sayısı",
-                        "Katı eşik (HU)", "Kapsayıcı eşik (HU)"])
-            def num(x, fmt):  # Turkish Excel: ';' separator, ',' decimal
-                return "" if x is None else format(x, fmt).replace(".", ",")
+            w = csv.writer(f)
+            w.writerow(["Sinus", "Volume (cm3)", "Surface (mm2)", "Components",
+                        "Strict threshold (HU)", "Inclusive threshold (HU)"])
+
+            def num(x, fmt):
+                return "" if x is None else format(x, fmt)
             for name, vol, surf, n in self.lastRows:
                 w.writerow([name, num(vol, ".3f"), num(surf, ".1f"), n,
                             num(self.result.strict_hu, ".0f"), num(self.result.inclusive_hu, ".0f")])
-        self.statusLabel.text = f"Kaydedildi: {path}"
+        self.statusLabel.text = f"Saved: {path}"
 
     # -- tables ----------------------------------------------------------------
 
@@ -287,7 +289,7 @@ class ParanasalSinusSegmentationWidget(ScriptedLoadableModuleWidget):
         stats = self.logic.computeStatistics(self.segNode)
         counts = {}
         for c in self.result.components:
-            counts[class_name_tr(c.class_id)] = counts.get(class_name_tr(c.class_id), 0) + 1
+            counts[class_name(c.class_id)] = counts.get(class_name(c.class_id), 0) + 1
         self.lastRows = [(name, vol, surf, counts.get(name, 0)) for name, vol, surf in stats]
         t = self.resultsTable
         t.setRowCount(len(self.lastRows))
@@ -313,7 +315,7 @@ class ParanasalSinusSegmentationLogic(ScriptedLoadableModuleLogic):
         m = vtk_matrix_to_numpy(volumeNode)
         result = auto_segment(vol, m, params, progress=progress)
         if progress:
-            progress("Segmentler yazılıyor")
+            progress("Writing segments")
         self.writeSegments(result, volumeNode, segNode, includeOther)
         return result
 
@@ -328,9 +330,9 @@ class ParanasalSinusSegmentationLogic(ScriptedLoadableModuleLogic):
             if sid.startswith(self.SEGMENT_ID_PREFIX):
                 segmentation.RemoveSegment(sid)
 
-        entries = [(c.id, c.key, c.name_tr, c.color) for c in SINUS_CLASSES]
+        entries = [(c.id, c.key, c.name, c.color) for c in SINUS_CLASSES]
         if includeOther:
-            entries.append((OTHER_CLASS_ID, "other", OTHER_NAME_TR, OTHER_COLOR))
+            entries.append((OTHER_CLASS_ID, "other", OTHER_NAME, OTHER_COLOR))
         for cid, key, name, color in entries:
             mask = labelmap == cid
             if not mask.any():

@@ -5,7 +5,7 @@ import numpy as np, SimpleITK as sitk, matplotlib
 matplotlib.use("Agg"); import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ParanasalSinusSegmentation"))
-from sinus_core import auto_segment, SINUS_CLASSES, class_name_tr  # noqa: E402
+from sinus_core import auto_segment, SINUS_CLASSES, class_name  # noqa: E402
 
 
 def ijk_to_ras(img):
@@ -18,11 +18,11 @@ path, out = sys.argv[1:3]; title = sys.argv[3] if len(sys.argv) > 3 else os.path
 img = sitk.ReadImage(path); v = sitk.GetArrayFromImage(img); M = ijk_to_ras(img)
 print(title, "shape", v.shape, "spacing", np.round(img.GetSpacing(), 3), "HU p1/50/99", np.percentile(v, [1, 50, 99]).round())
 r = auto_segment(v, M)
-print(f"hava={r.air_hu:.0f} doku={r.tissue_hu:.0f} katı={r.strict_hu:.0f} kapsayıcı={r.inclusive_hu:.0f}")
-for w in r.warnings: print("UYARI:", w)
+print(f"air={r.air_hu:.0f} tissue={r.tissue_hu:.0f} strict={r.strict_hu:.0f} inclusive={r.inclusive_hu:.0f}")
+for w in r.warnings: print("WARNING:", w)
 tot = {}
 for c in r.components: tot.setdefault(c.class_id, []).append(c.final_cc)
-for cid in sorted(tot): print(f"  {class_name_tr(cid):28s} {sum(tot[cid]):6.2f} cc  ({len(tot[cid])} bileşen)")
+for cid in sorted(tot): print(f"  {class_name(cid):28s} {sum(tot[cid]):6.2f} cc  ({len(tot[cid])} components)")
 
 lm = r.labelmap.copy(); lm[lm == 9] = 0
 if not lm.any(): sys.exit("segment yok")

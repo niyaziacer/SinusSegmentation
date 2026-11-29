@@ -308,12 +308,12 @@ def _classify(comps: List[Component], p: AutoParams, warnings: List[str],
                 ghost = Component(marker=-1, class_id=0, strict_cc=0.0,
                                   centroid_ras=(mirror_x, m.centroid_ras[1], m.centroid_ras[2]))
                 best = (m, ghost) if m.centroid_ras[0] > mirror_x else (ghost, m)
-            warnings.append("Maksiller sinüslerden biri bulunamadı ya da çok küçük (hipoplazi / opasifikasyon "
-                            "olabilir); sonucu kontrol edin.")
+            warnings.append("One maxillary sinus is missing or very small (hypoplasia or "
+                            "opacification?); please review the result.")
 
     if best is None:
-        warnings.append("Maksiller sinüs çifti bulunamadı; bölgeler sınıflandırılamadı "
-                        "(tüm hava boşlukları 'diğer' olarak bırakıldı).")
+        warnings.append("No maxillary sinus pair found, so sinuses could not be named "
+                        "(all air spaces were left as 'other').")
         for c in comps:
             c.class_id = OTHER_CLASS_ID
         return None
@@ -376,8 +376,8 @@ def _classify(comps: List[Component], p: AutoParams, warnings: List[str],
         if c.class_id in (7, 8) and c.strict_cc > p.ethmoid_max_component_cc:
             # too big for an ethmoid cell: most likely an isolated piece of nasal cavity
             c.class_id = OTHER_CLASS_ID
-            warnings.append(f"Etmoid bölgesinde {c.strict_cc:.1f} cm3'lük büyük hava boşluğu "
-                            "'diğer' olarak bırakıldı (izole nazal kavite olabilir).")
+            warnings.append(f"A {c.strict_cc:.1f} cm3 air space in the ethmoid region was left as "
+                            "'other' (possibly an isolated part of the nasal cavity).")
 
     return {"origin_ras": origin.tolist(), "maxillary_distance_mm": D}
 
@@ -416,7 +416,7 @@ def auto_segment(volume: np.ndarray, ijk_to_ras: np.ndarray, params: Optional[Au
         incl_hu = strict_hu
 
     # ---- 1. strict islands = markers
-    say(f"Katı eşik {strict_hu:.0f} HU ile hava adacıkları bulunuyor")
+    say(f"Finding air islands below {strict_hu:.0f} HU")
     pad = _padding_mask(vol, voxel_cc)
     air = vol < strict_hu
     if pad is not None:
@@ -459,7 +459,7 @@ def auto_segment(volume: np.ndarray, ijk_to_ras: np.ndarray, params: Optional[Au
 
     split_ids = set()
     if p.neck_core_radius_mm > 0 and exterior:
-        say("Açık ostiumlar boyun noktasından ayrılıyor")
+        say("Cutting open ostia at their narrowest neck")
         lab_img, split_ids, split_trunc = _split_necks(lab_img, exterior, si_axis, spacing_ijk, voxel_cc, p)
         truncated |= split_trunc
 
@@ -486,7 +486,7 @@ def auto_segment(volume: np.ndarray, ijk_to_ras: np.ndarray, params: Optional[Au
         bboxes[comps[-1].marker] = stats.GetBoundingBox(l)  # (i, j, k, size_i, size_j, size_k)
 
     if not comps:
-        warnings.append("Kapalı hava boşluğu bulunamadı (katı eşik çok düşük olabilir).")
+        warnings.append("No enclosed air space found (the strict threshold may be too low).")
         return AutoResult(np.zeros(vol.shape, np.uint8), [], strict_hu, incl_hu, air_hu, tissue_hu, warnings)
 
     # ---- 3. anatomy (done on strict centroids: cheap, and fixes the crop)
@@ -502,10 +502,10 @@ def auto_segment(volume: np.ndarray, ijk_to_ras: np.ndarray, params: Optional[Au
     cand_labels = [l for _, l in keep]
     cut = [c for c in comps if c.truncated and c.class_id != OTHER_CLASS_ID]
     if cut:
-        warnings.append("Tarama sınırında kesilen bileşen var; hacmi eksik ölçülür (tabloda * ile işaretli).")
+        warnings.append("Some components are cut by the scan range; their volume is incomplete (marked * in the table).")
 
     # ---- 2. watershed growth to the inclusive boundary, inside a crop
-    say(f"Kapsayıcı eşik {incl_hu:.0f} HU'ya kadar havza (watershed) büyütmesi")
+    say(f"Watershed growth up to {incl_hu:.0f} HU")
     use = [c.marker for c in comps if c.class_id != OTHER_CLASS_ID]
     if not use:
         return AutoResult(np.zeros(vol.shape, np.uint8), comps, strict_hu, incl_hu, air_hu, tissue_hu,
